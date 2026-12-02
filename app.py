@@ -16,7 +16,7 @@ import streamlit as st
 from pydantic import BaseModel, Field
 
 from gemini_client import Busy, ProviderTimeout, generate_structured
-from sources import gather
+from sources import app_store_target, gather
 from report_view import render_report
 from quality import AnalysisQualityError, review_analysis
 
@@ -51,7 +51,7 @@ depth_map = {
 }
 
 
-# ── Schemas (Gemini must return exactly these) ─────────────────────────────────
+# �� Schemas (Gemini must return exactly these) ���������������������������������
 class Sentiment(BaseModel):
     positive: int
     neutral: int
@@ -161,7 +161,7 @@ class Candidates(BaseModel):
 SCHEMAS = {"brief": Brief, "compare": Comparison}
 
 
-# ── Gemini helpers ─────────────────────────────────────────────────────────────
+# �� Gemini helpers �������������������������������������������������������������
 def _call_gemini(prompt, api_key, schema, temperature, *, lookup=False):
     models = [LOOKUP_MODEL, "gemini-3.6-flash", PRIMARY_MODEL] if lookup else [PRIMARY_MODEL, *FALLBACK_MODELS]
     return generate_structured(prompt, api_key, schema, temperature, models, lookup=lookup)
@@ -188,6 +188,7 @@ RULES = """Rules:
 - customer_words must be copied exactly from a cited item (under 12 words).
 - Percentages: sentiment must sum to 100; personas must sum to 100.
 - Ignore promotion, creator praise and unrelated comments. A public commenter is not necessarily a customer or owner.
+- Treat Hacker News comments as discussion. Story titles provide context and are not customer quotes.
 - Distinguish the source's opinion, your interpretation and a proposed action. Do not turn comments into measured conversion, revenue or market results.
 - Messaging is a hypothesis, not substantiated advertising copy. Avoid superlatives, guarantees, comparative price/performance claims and autonomous-driving or safety assurances based only on testimonials.
 - A small set of opinions does not establish prevalence. Do not call a theme widespread without several relevant source items; report conflicting opinions."""
@@ -289,7 +290,7 @@ def fetch_page_context(url):
         return ""
 
 
-# ── Usage logging + caps (Supabase optional; falls back to in-memory) ──────────
+# �� Usage logging + caps (Supabase optional; falls back to in-memory) ����������
 def _sbh(extra=None):
     # sb_publishable_ keys are not JWTs: send on apikey only, never as Bearer.
     return {"apikey": SB_KEY, "Content-Type": "application/json", **(extra or {})}
@@ -404,7 +405,7 @@ def pick(prefix, label):
             if st.checkbox(f"Use {name} exactly as entered", key=f"{prefix}_manual"):
                 return name, ""
         return None
-    labels = [f"{c['name']} · {c['website']} · {c['headquarters']}" for c in cands]
+    labels = [f"{c['name']} � {c['website']} � {c['headquarters']}" for c in cands]
     labels.append("None of these, use what I typed")
     idx = labels.index(st.radio(label, labels, key=f"{prefix}_radio"))
     if idx < len(cands):
@@ -417,7 +418,8 @@ def numbered(items, with_brand=None):
     lines = []
     for i, it in enumerate(items, 1):
         who = f"Brand {it['brand']}: {with_brand[it['brand']]}, " if with_brand else ""
-        lines.append(f"[{i}] ({who}{it['source']}, {it.get('date') or 'n/a'}) {it['text']}")
+        context = f", story title: {it['context']}" if it.get("context") else ""
+        lines.append(f"[{i}] ({who}{it['source']}, {it.get('date') or 'n/a'}{context}) {it['text']}")
     return "\n".join(lines)
 
 
@@ -446,7 +448,7 @@ def csv_items(df, text_col, date_col, months):
 
 
 
-# ── Interface ─────────────────────────────────────────────────────────────────
+# �� Interface �����������������������������������������������������������������
 brand, capacity, account = st.columns([2.8, 1.6, 1.2], vertical_alignment="center")
 brand.markdown('<div class="wordmark">VoiceBrief<span>.</span></div>', unsafe_allow_html=True)
 quota_box = capacity.empty()
@@ -590,6 +592,28 @@ def own_feedback(industry, depth, window, months):
                 show_error(error)
 
 
+def app_store_link(prefix, selection, sources):
+    if not selection or "App Store" not in sources:
+        return "", True
+    link = st.text_input("App Store link (optional)", key=f"{prefix}_appstore_{selection[0]}",
+                         placeholder="https://apps.apple.com/us/app/./id123456789",
+                         help="Select an exact app and use the country in its App Store link.").strip()
+    valid = not link or app_store_target(link) is not None
+    if not valid:
+        st.warning("Enter an App Store app link from apps.apple.com.")
+    return link, valid
+
+
+def show_source_results(status):
+    st.write("Usable source items: " + " / ".join(f"{k}: {v}" for k, v in status.items() if not k.startswith("_")))
+    screening = status.get("_quality", {})
+    for note in screening.get("source_notes", []):
+        st.caption(note)
+    excluded = sum(screening.get("excluded", {}).values())
+    if excluded:
+        st.write(f"Excluded {excluded} recognizable promotional or off-topic items before analysis.")
+
+
 def brand_brief(industry, depth, window, months, srcs):
     st.markdown('<p class="setup-intro">Choose the right company, then collect a sample of public feedback for its brief.</p>', unsafe_allow_html=True)
     name = st.text_input("Brand", key="s_name", placeholder="e.g. Lucid Motors")
@@ -602,17 +626,17 @@ def brand_brief(industry, depth, window, months, srcs):
             except Exception as error: show_error(error, lookup=True)
     # A changed query must not silently analyze an older selected candidate.
     selected = pick("s", "Choose the matching brand") if same_query("s", name, hint) else None
-    if selected and st.button("Write the brief", key="s_go", type="primary", use_container_width=True):
+    app_url, valid_link = app_store_link("s", selected, srcs)
+    if selected and st.button("Write the brief", key="s_go", type="primary", use_container_width=True,
+                              disabled=not valid_link):
         if not srcs: st.warning("Choose at least one public source in Analysis settings.")
         elif caps_ok():
             try:
                 started = time.time(); subject, desc = selected
                 with st.status("Preparing your brief", expanded=True) as progress:
                     st.write("Collecting public feedback")
-                    items, source_status = gather(subject, srcs, YT_KEY, months)
-                    st.write("Usable source items: " + " / ".join(f"{k}: {v}" for k, v in source_status.items() if not k.startswith('_')))
-                    screening=source_status.get('_quality',{})
-                    if screening.get('excluded'):st.write(f"Excluded {sum(screening['excluded'].values())} recognizable promotional or off-topic items before analysis.")
+                    items, source_status = gather(subject, srcs, YT_KEY, months, appstore_url=app_url)
+                    show_source_results(source_status)
                     if len(items) < 5:
                         progress.update(label="More feedback needed", state="error")
                         st.warning("Fewer than 5 usable items were found. Widen the date window, change sources or bring your own feedback. No run was counted.")
@@ -643,17 +667,26 @@ def compare_brands(industry, depth, window, months, srcs):
                     except Exception as error: show_error(error, lookup=True)
             except Exception as error: show_error(error, lookup=True)
     a, b = st.columns(2)
-    with a: A = pick("a", "Choose Brand A") if same_query("a", na, ha) else None
-    with b: B = pick("b", "Choose Brand B") if same_query("b", nb, hb) else None
-    if A and B and st.button("Write the comparison", key="c_go", type="primary", use_container_width=True):
+    with a:
+        A = pick("a", "Choose Brand A") if same_query("a", na, ha) else None
+        app_a, valid_a = app_store_link("a", A, srcs)
+    with b:
+        B = pick("b", "Choose Brand B") if same_query("b", nb, hb) else None
+        app_b, valid_b = app_store_link("b", B, srcs)
+    if A and B and st.button("Write the comparison", key="c_go", type="primary", use_container_width=True,
+                             disabled=not (valid_a and valid_b)):
         if not srcs: st.warning("Choose at least one public source in Analysis settings.")
         elif A[0].casefold() == B[0].casefold(): st.warning("Choose two different brands to compare.")
         elif caps_ok():
             try:
                 started = time.time()
                 with st.status("Preparing your comparison", expanded=True) as progress:
-                    st.write("Collecting feedback for " + A[0]); ia, sa = gather(A[0], srcs, YT_KEY, months, max_items=80)
-                    st.write("Collecting feedback for " + B[0]); ib, sb = gather(B[0], srcs, YT_KEY, months, max_items=80)
+                    st.write("Collecting feedback for " + A[0])
+                    ia, sa = gather(A[0], srcs, YT_KEY, months, max_items=80, appstore_url=app_a)
+                    show_source_results(sa)
+                    st.write("Collecting feedback for " + B[0])
+                    ib, sb = gather(B[0], srcs, YT_KEY, months, max_items=80, appstore_url=app_b)
+                    show_source_results(sb)
                     if min(len(ia), len(ib)) < 5:
                         progress.update(label="More feedback needed", state="error")
                         st.warning(f"Both brands need at least 5 usable items ({A[0]}: {len(ia)}, {B[0]}: {len(ib)}). Widen the window or change sources. No run was counted.")

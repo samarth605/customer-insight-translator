@@ -104,8 +104,10 @@ def collection_notes(collection):
     if not collection:return []
     if 'A' in collection or 'B' in collection:
         return [f'Brand {label}: '+note for label in ('A','B') for note in collection_notes(collection.get(label,{}))]
+    notes = list(collection.get('source_notes', []))
     received=collection.get('received',0);excluded=collection.get('excluded',{});selected=collection.get('selected',0)
-    if not received:return []
+    if not received:return notes
     removed=sum(excluded.values())
     detail=', '.join(f'{reason}: {n}' for reason,n in excluded.items())
-    return [f'Source screening: {received} collected items, {removed} excluded by conservative text rules, {selected} selected after deduplication and item limits.'+(f' Exclusions: {detail}.' if detail else '')+' Screening does not verify authorship, customer status, relevance or truth; other off-topic items may remain.']
+    notes.append(f'Source screening: {received} collected items, {removed} excluded by conservative text rules, {selected} selected after deduplication and item limits.'+(f' Exclusions: {detail}.' if detail else '')+' Screening does not verify authorship, customer status, relevance or truth; other off-topic items may remain.')
+    return notes
