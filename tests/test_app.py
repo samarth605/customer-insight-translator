@@ -120,6 +120,26 @@ def test_own_settings_do_not_offer_unrelated_public_sources():
     assert at.multiselect(key='public_sources').label=='Public sources'
 
 
+def test_brand_brief_reports_the_app_store_date_window_without_spending_a_run():
+    at = app()
+    at.get('button_group')[0].set_value('Brand brief').run()
+    at.multiselect(key='public_sources').set_value(['App Store'])
+    at.text_input(key='s_name').set_value('MyCutcoRep')
+    at.session_state['s_q'] = 'MyCutcoRep'
+    at.run()
+    at.checkbox(key='s_manual').set_value(True).run()
+    link = 'https://apps.apple.com/us/app/mycutcorep/id1578748367'
+    at.text_input(key='s_appstore_MyCutcoRep').set_value(link).run()
+    note = 'App Store: no reviews in this date range. Try All time.'
+    status = {'App Store': 0, '_quality': {'source_notes': [note]}}
+    with patch('sources.gather', return_value=([], status)) as gather:
+        at.button(key='s_go').click().run()
+    assert gather.call_args.kwargs['appstore_url'] == link
+    assert any(caption.value == note for caption in at.caption)
+    assert at.session_state.runs == 0
+    assert not at.exception
+
+
 def test_changed_brand_query_cannot_use_stale_selection():
     at=app();at.get('button_group')[0].set_value('Brand brief').run()
     at.text_input(key='s_name').set_value('New brand')
